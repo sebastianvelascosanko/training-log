@@ -2,7 +2,7 @@
 /* Training Log: an offline workout tracker that syncs Markdown notes to Google Drive for Obsidian.
    Everything is stored on the phone (localStorage) first; Drive is a copy for Obsidian and backup. */
 
-const VERSION = '1.3.0';
+const VERSION = '1.3.1';
 const STORE_KEY = 'trainingLog.v1';
 const TOKEN_KEY = 'trainingLog.token';
 const AUTH_TRY_KEY = 'trainingLog.authTry';
