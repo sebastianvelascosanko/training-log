@@ -2,7 +2,7 @@
 /* Training Log: an offline workout tracker that syncs Markdown notes to Google Drive for Obsidian.
    Everything is stored on the phone (localStorage) first; Drive is a copy for Obsidian and backup. */
 
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
 const STORE_KEY = 'trainingLog.v1';
 const TOKEN_KEY = 'trainingLog.token';
 const AUTH_TRY_KEY = 'trainingLog.authTry';
@@ -1417,7 +1417,14 @@ async function ensureFolder(name, parentId, cachedId) {
   const f = await gfetch('files?fields=id', { method: 'POST', body: JSON.stringify({ name, mimeType: FOLDER_MIME, ...(parentId ? { parents: [parentId] } : {}) }) });
   return f.id;
 }
-async function upsertFile({ id, name, parent, content, mime = 'text/markdown' }) {
+/* Id of a file this app already made with that name in that folder (e.g. by another phone), or null. */
+async function findFile(name, parent) {
+  const q = `name='${qstr(name)}' and '${parent}' in parents and trashed=false`;
+  const r = await gfetch(`files?q=${encodeURIComponent(q)}&fields=files(id)&orderBy=modifiedTime desc&spaces=drive`);
+  return r.files?.[0]?.id || null;
+}
+async function upsertFile({ id, name, parent, content, mime = 'text/markdown', reuse = false }) {
+  if (!id && reuse) id = await findFile(name, parent);
   const meta = id ? { name } : { name, parents: [parent], mimeType: mime };
   const boundary = `tl${uid()}`;
   const body = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n`
@@ -1467,7 +1474,7 @@ async function sync({ interactive = false } = {}) {
       w.dirty = false; n++; save();
     }
     for (const b of S.body.filter((x) => x.dirty)) {
-      b.fileId = await upsertFile({ id: b.fileId, name: `${b.date}.md`, parent: fB, content: bodyMd(b) });
+      b.fileId = await upsertFile({ id: b.fileId, name: `${b.date}.md`, parent: fB, content: bodyMd(b), reuse: true });
       b.dirty = false; save();
     }
     for (const exId of [...S.dirtyEx]) {
@@ -1475,13 +1482,17 @@ async function sync({ interactive = false } = {}) {
       if (ex) {
         const hist = exHistory(exId);
         if (hist.length || S.drive.exFiles[exId]) {
-          S.drive.exFiles[exId] = await upsertFile({ id: S.drive.exFiles[exId], name: `${noteSafe(ex.name)}.md`, parent: fE, content: exerciseMd(ex, hist) });
+          S.drive.exFiles[exId] = await upsertFile({ id: S.drive.exFiles[exId], name: `${noteSafe(ex.name)}.md`, parent: fE, content: exerciseMd(ex, hist), reuse: true });
         }
       }
       S.dirtyEx = S.dirtyEx.filter((x) => x !== exId); save();
     }
-    if (!S.drive.dashboardId) S.drive.dashboardId = await upsertFile({ name: 'Training Dashboard.md', parent: root, content: dashboardMd() });
-    S.drive.backupId = await upsertFile({ id: S.drive.backupId, name: 'training-data.json', parent: root, content: JSON.stringify(backupData()), mime: 'application/json' });
+    if (!S.drive.dashboardId) {
+      // Never overwrite a dashboard that already exists: the user may have edited it in Obsidian.
+      S.drive.dashboardId = await findFile('Training Dashboard.md', root)
+        || await upsertFile({ name: 'Training Dashboard.md', parent: root, content: dashboardMd() });
+    }
+    S.drive.backupId = await upsertFile({ id: S.drive.backupId, name: 'training-data.json', parent: root, content: JSON.stringify(backupData()), mime: 'application/json', reuse: true });
     S.drive.lastSync = Date.now();
     S.pendingSync = false; authProblem = null;
     save();
