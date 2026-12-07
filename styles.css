@@ -1167,3 +1167,8 @@ body { min-height: 100vh; min-height: 100dvh; }
   content: ''; position: absolute; left: 0; right: 0; top: 100%; height: 120px;
   background: var(--bg); pointer-events: none;
 }
+
+/* keyboard open: hide the bottom bars and drop the space reserved for them */
+body.kb-open #tabs, body.kb-open #timer-bar { display: none !important; }
+body.kb-open #app, body.kb-open.has-timer #app { padding-bottom: 24px; min-height: 0; }
+body.kb-open { min-height: 0; }

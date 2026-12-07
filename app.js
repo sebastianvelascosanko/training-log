@@ -2,7 +2,7 @@
 /* Training Log: an offline workout tracker that syncs Markdown notes to Google Drive for Obsidian.
    Everything is stored on the phone (localStorage) first; Drive is a copy for Obsidian and backup. */
 
-const VERSION = '1.3.1';
+const VERSION = '1.3.3';
 const STORE_KEY = 'trainingLog.v1';
 const TOKEN_KEY = 'trainingLog.token';
 const AUTH_TRY_KEY = 'trainingLog.authTry';
@@ -370,6 +370,7 @@ function closeModal(result) {
     ov.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200, easing: EASE_OUT, fill: 'forwards' }).finished.then(() => ov.remove(), () => ov.remove());
   }
   m.onClose?.(result);
+  reanchorSoon(260);   // a sheet with a text field may just have closed the keyboard
 }
 function actionSheet(title, actions) {
   const sheet = openModal(`${title ? `<h3>${esc(title)}</h3>` : ''}<div class="sheet-actions">
@@ -1719,6 +1720,29 @@ const endSwipe = (e) => {
 document.addEventListener('pointerup', endSwipe);
 document.addEventListener('pointercancel', endSwipe);
 document.addEventListener('touchstart', () => {}, { passive: true });   // lets :active press states show on iOS
+
+/* iPhone home-screen app: after the keyboard closes, iOS can leave the page shifted and the
+   bottom bars (tabs, timer) lifted off the bottom edge. Put the page back and re-pin the bars. */
+function reanchorBars() {
+  if (document.activeElement?.matches?.('input, textarea, select')) return;   // keyboard still open
+  const max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+  window.scrollTo(0, Math.min(window.scrollY, max));
+  for (const el of [$('#tabs'), $('#timer-bar')]) {
+    if (!el) continue;
+    el.style.display = 'none'; void el.offsetHeight; el.style.display = '';   // force iOS to recompute its position
+  }
+}
+let reanchorT;
+const reanchorSoon = (ms = 120) => { clearTimeout(reanchorT); reanchorT = setTimeout(reanchorBars, ms); };
+/* While the keyboard is up, the bottom bars step aside (they'd otherwise ride on top of the keyboard)
+   and the extra bottom space reserved for them goes away, so the page can't scroll past its end. */
+const isTypingField = (el) => el?.matches?.('input:not([type=checkbox]):not([type=radio]):not([type=button]), textarea, select');
+document.addEventListener('focusin', (e) => { if (isTypingField(e.target)) document.body.classList.add('kb-open'); });
+document.addEventListener('focusout', () => {
+  setTimeout(() => { if (!isTypingField(document.activeElement)) { document.body.classList.remove('kb-open'); reanchorBars(); } }, 60);
+});
+window.visualViewport?.addEventListener('resize', () => reanchorSoon(80));
+window.addEventListener('orientationchange', () => reanchorSoon(300));
 document.addEventListener('click', (e) => { if (swallowClick) { e.stopPropagation(); e.preventDefault(); } }, true);
 document.addEventListener('focusin', (e) => { if (e.target.classList?.contains('set-in')) setTimeout(() => e.target.select(), 0); });
 
