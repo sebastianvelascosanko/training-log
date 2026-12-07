@@ -2,7 +2,7 @@
 /* Training Log: an offline workout tracker that syncs Markdown notes to Google Drive for Obsidian.
    Everything is stored on the phone (localStorage) first; Drive is a copy for Obsidian and backup. */
 
-const VERSION = '1.3.3';
+const VERSION = '1.3.4';
 const STORE_KEY = 'trainingLog.v1';
 const TOKEN_KEY = 'trainingLog.token';
 const AUTH_TRY_KEY = 'trainingLog.authTry';
@@ -330,7 +330,7 @@ const TAB_OF = { train: 'train', workout: 'train', routine: 'train', history: 'h
 function renderTabs() {
   const cur = TAB_OF[view.name] || 'train';
   const pending = unsyncedCount() > 0 && S.settings.clientId;
-  const tabs = [['train', 'Train'], ['history', 'Log'], ['body', 'Body'], ['exercises', 'Exercises'], ['settings', 'Settings']];
+  const tabs = [['train', 'Lift'], ['history', 'Log'], ['body', 'Body'], ['exercises', 'Exercises'], ['settings', 'Settings']];
   $('#tabs').innerHTML = tabs.map(([k, l]) => `
     <button data-act="tab" data-tab="${k}" class="${cur === k ? 'on' : ''}" aria-label="${l}">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICON[k]}</svg>
@@ -539,7 +539,6 @@ VIEWS.train = () => {
   const bw = latestBodyweight();
   const routineSub = (r) => r.groups.map((g) => g.items.map((i) => exName(i.exId)).join(' + ')).join(' · ');
   return `
-  <div class="topbar"><h1>Train</h1></div>
   ${syncBanner()}
   ${a ? `<button class="tile-resume" data-act="resume" aria-label="Resume workout">
       <span class="tile-lbl">${IC.clock}<span data-elapsed>${fmtClock(Date.now() - a.start)}</span></span>
@@ -1720,6 +1719,16 @@ const endSwipe = (e) => {
 document.addEventListener('pointerup', endSwipe);
 document.addEventListener('pointercancel', endSwipe);
 document.addEventListener('touchstart', () => {}, { passive: true });   // lets :active press states show on iOS
+
+/* Block iOS's swipe-from-the-left-edge "go back". Only touches that start inside the 16px page
+   margin are stopped, and nothing tappable sits there. */
+const EDGE_PX = 16;
+document.addEventListener('touchstart', (e) => {
+  const t = e.touches[0];
+  if (!t || t.clientX >= EDGE_PX || e.touches.length !== 1) return;
+  if (e.target.closest?.('#tabs, #timer-bar')) return;   // these reach the edge: keep their taps
+  e.preventDefault();
+}, { passive: false });
 
 /* iPhone home-screen app: after the keyboard closes, iOS can leave the page shifted and the
    bottom bars (tabs, timer) lifted off the bottom edge. Put the page back and re-pin the bars. */
