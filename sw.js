@@ -1,6 +1,6 @@
 // Offline support: use the network when it answers quickly (so updates show at once),
 // otherwise serve the cached copy so the app still opens with no signal at the gym.
-const CACHE = 'training-log-v2';
+const CACHE = 'training-log-v3';
 const ASSETS = ['./', './index.html', './app.js', './styles.css', './manifest.json',
   './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 const NETWORK_TIMEOUT_MS = 3000;

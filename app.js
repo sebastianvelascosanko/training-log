@@ -2,7 +2,7 @@
 /* Training Log: an offline workout tracker that syncs Markdown notes to Google Drive for Obsidian.
    Everything is stored on the phone (localStorage) first; Drive is a copy for Obsidian and backup. */
 
-const VERSION = '1.0.1';
+const VERSION = '1.1.0';
 const STORE_KEY = 'trainingLog.v1';
 const TOKEN_KEY = 'trainingLog.token';
 const AUTH_TRY_KEY = 'trainingLog.authTry';
@@ -68,8 +68,8 @@ function defaultState() {
       ],
     }],
     workouts: [], body: [], active: null, timer: null,
-    drive: { email: null, rootId: null, folders: {}, backupId: null, dashboardId: null, exFiles: {}, lastSync: null, needsInteractive: false },
-    dirtyEx: [], trash: [], pendingSync: false,
+    drive: { email: null, rootId: null, folders: {}, backupId: null, dashboardId: null, exFiles: {}, dayFiles: {}, lastSync: null, needsInteractive: false },
+    dirtyEx: [], dirtyDays: [], daysV: 1, trash: [], pendingSync: false,
   };
 }
 
@@ -80,7 +80,7 @@ function load() {
     if (raw) {
       const s = JSON.parse(raw);
       const d = defaultState();
-      return { ...d, ...s, settings: { ...d.settings, ...s.settings }, drive: { ...d.drive, ...s.drive } };
+      return { ...d, daysV: 0, ...s, settings: { ...d.settings, ...s.settings }, drive: { ...d.drive, ...s.drive } };
     }
   } catch (e) { console.error(e); }
   return defaultState();
@@ -173,6 +173,11 @@ function latestBodyweight() {
 }
 function weekStart() { const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return d.getTime(); }
 function markExDirty(ids) { for (const id of ids) if (!S.dirtyEx.includes(id)) S.dirtyEx.push(id); }
+/* Day notes: one per date, holding that day's check-in and its workouts. Pass a date string or a timestamp. */
+const dayKey = (d) => (typeof d === 'string' ? d : ymd(new Date(d)));
+function markDay(...days) { for (const d of days) { const k = dayKey(d); if (!S.dirtyDays.includes(k)) S.dirtyDays.push(k); } }
+const workoutsOn = (date) => S.workouts.filter((w) => ymd(new Date(w.start)) === date).sort((a, b) => a.start - b.start);
+const dayNoteName = (date) => `${date} Training Day`;
 
 function makeItem(exId, tpl) {
   let sets;
@@ -201,6 +206,7 @@ function upsertBody(date, vals, replace = false) {
     if (replace || (vals[k] !== null && vals[k] !== '')) b[k] = vals[k];
   }
   b.dirty = true;
+  markDay(date);
   return b;
 }
 const noteSafe = (name) => String(name).replace(/[\\/:*?"<>|#^[\]]/g, '-').replace(/\s+/g, ' ').trim() || 'Untitled';
@@ -211,7 +217,7 @@ function uniqueNoteName(w) {
   while (taken.has(name)) name = `${base} (${i++})`;
   return name;
 }
-const unsyncedCount = () => S.workouts.filter((w) => w.dirty).length + S.body.filter((b) => b.dirty).length + S.trash.length;
+const unsyncedCount = () => S.workouts.filter((w) => w.dirty).length + S.dirtyDays.length + S.trash.length;
 
 /* ============================== UI infrastructure ============================== */
 let view = { name: 'train' };
@@ -619,7 +625,7 @@ VIEWS.settings = () => {
       <button class="btn block" data-act="restore">Restore from Drive backup</button>
       <button class="btn block" data-act="disconnect">Disconnect</button>`
     : `<button class="btn primary block" data-act="connect" ${st.clientId ? '' : 'disabled'}>Connect Google Drive</button>`}
-    <div class="muted small">The app creates a <b>${esc(st.folderName)}</b> folder in your Drive with <i>Workouts</i>, <i>Exercises</i> and <i>Body</i> notes, plus a <i>Training Dashboard</i>. It can only see files it creates. You can move the folder into your Obsidian vault in Drive and it will keep syncing.</div>
+    <div class="muted small">The app creates a <b>${esc(st.folderName)}</b> folder in your Drive with <i>Days</i> (weight, energy and that day's workouts on one note), <i>Workouts</i> and <i>Exercises</i> notes, plus a <i>Training Dashboard</i>. It can only see files it creates. You can move the folder into your Obsidian vault in Drive and it will keep syncing.</div>
   </div>
 
   <div class="section-title">Workout</div>
@@ -965,6 +971,7 @@ ACT.finish = async () => {
   w.dirty = true;
   S.workouts.push(w);
   markExDirty(exIdsOf(w));
+  markDay(w.start);
   S.active = null; S.timer = null;
   save();
   releaseWakeLock();
@@ -987,6 +994,7 @@ ACT['w-checkin'] = async () => {
   if (!res) return;
   w.energy = res.energy; w.bodyweight = res.weight;
   if (view.mode !== 'edit') upsertBody(ymd(new Date(w.start)), { weight: res.weight, energy: res.energy });
+  markDay(w.start);
   persistW(); save(); rerender();
 };
 ACT['w-date'] = async () => {
@@ -1085,6 +1093,7 @@ ACT['edit-save'] = () => {
   for (const g of editing.groups) g.items = g.items.filter((it) => it.sets.length);
   editing.groups = editing.groups.filter((g) => g.items.length);
   markExDirty([...new Set([...exIdsOf(old), ...exIdsOf(editing)])]);
+  markDay(old.start, editing.start);
   editing.noteName = uniqueNoteName(editing);
   editing.dirty = true;
   S.workouts[i] = editing;
@@ -1101,6 +1110,7 @@ ACT['w-delete'] = async () => {
   if (!w || !(await confirmBox(`Delete “${w.name}” from ${fmtDay(w.start)}?${w.fileId ? ' Its note in Drive goes to the Drive trash.' : ''}`, 'Delete', true))) return;
   if (w.fileId) S.trash.push(w.fileId);
   markExDirty(exIdsOf(w));
+  markDay(w.start);
   S.workouts = S.workouts.filter((x) => x.id !== id);
   editing = null;
   save();
@@ -1164,14 +1174,16 @@ async function openBodyEditor(b) {
   const res = await checkInSheet({ title: b ? 'Edit check-in' : 'Daily check-in', ok: 'Save', energy: b?.energy ?? null, weight: b?.weight ?? null, notes: b?.notes ?? '', date: b?.date || ymd(), del: !!b });
   if (!res) return;
   if (res.delete) {
-    if (b.fileId) S.trash.push(b.fileId);
     S.body = S.body.filter((x) => x !== b);
+    markDay(b.date);
   } else {
     const date = res.date || ymd();
     const clash = S.body.find((x) => x.date === date && x !== b);
     if (clash) return toast('There is already a check-in for that date');
+    if (b) markDay(b.date);
     const target = b || upsertBody(date, {});
     target.date = date;
+    markDay(date);
     Object.assign(target, { weight: res.weight, energy: res.energy, notes: (res.notes || '').trim(), dirty: true });
   }
   save(); rerender();
@@ -1262,6 +1274,7 @@ async function applyBackup(data) {
   S.exercises = data.exercises; S.routines = data.routines || []; S.workouts = data.workouts; S.body = data.body || [];
   if (data.drive) S.drive = { ...S.drive, ...data.drive, email: S.drive.email, needsInteractive: S.drive.needsInteractive };
   S.active = null; S.timer = null;
+  migrateToDayNotes(true);
   save(); go('train'); toast('Backup restored');
 }
 
@@ -1279,8 +1292,9 @@ function workoutMd(w) {
     `duration_min: ${st.mins}`, w.energy != null ? `energy: ${w.energy}` : null, w.bodyweight != null ? `bodyweight_kg: ${w.bodyweight}` : null,
     `sets: ${st.sets}`, `working_sets: ${st.working}`, `volume_kg: ${Math.round(st.volume)}`,
     'exercises:', ...exIdsOf(w).map((id) => `  - ${yq(`[[${noteSafe(exName(id))}]]`)}`),
-    'tags:', '  - workout', '---'];
+    `day: ${yq(`[[${dayNoteName(ymd(start))}]]`)}`, 'tags:', '  - workout', '---'];
   const out = [...fm.filter((l) => l !== null), '', `# ${w.name}`, '',
+    `Part of [[${dayNoteName(ymd(start))}]]`, '',
     `${fmtDayLong(w.start)} · ${hm(start)}${end ? `–${hm(end)}` : ''} · ${st.mins} min`, '',
     [w.energy != null ? `**Energy** ${w.energy}/10` : null, w.bodyweight != null ? `**Bodyweight** ${fmtN(w.bodyweight)} kg` : null,
       `**Working sets** ${st.working}`, `**Volume** ${fmtInt(st.volume)} kg`].filter(Boolean).join(' · '), ''];
@@ -1332,11 +1346,39 @@ function exerciseMd(ex, hist) {
   return out.join('\n');
 }
 
-function bodyMd(b) {
-  const fm = ['---', 'type: body', `date: ${b.date}`, b.weight != null ? `weight_kg: ${b.weight}` : null, b.energy != null ? `energy: ${b.energy}` : null, 'tags:', '  - body', '---'].filter((l) => l !== null);
-  return [...fm, '', `# Check-in ${b.date}`, '',
-    [b.weight != null ? `**Weight** ${fmtN(b.weight)} kg` : null, b.energy != null ? `**Energy** ${b.energy}/10` : null].filter(Boolean).join(' · '),
-    '', b.notes || '', ''].join('\n');
+function dayMd(date, b, ws) {
+  const stats = ws.map(wStats);
+  const energy = b?.energy ?? ws.find((w) => w.energy != null)?.energy ?? null;
+  const weight = b?.weight ?? ws.find((w) => w.bodyweight != null)?.bodyweight ?? null;
+  const fm = ['---', 'type: day', `date: ${date}`, weight != null ? `weight_kg: ${weight}` : null, energy != null ? `energy: ${energy}` : null,
+    `trained: ${ws.length > 0}`, `workout_count: ${ws.length}`];
+  if (ws.length) {
+    fm.push('workouts:', ...ws.map((w) => `  - ${yq(`[[${w.noteName}]]`)}`),
+      `working_sets: ${stats.reduce((n, x) => n + x.working, 0)}`, `volume_kg: ${Math.round(stats.reduce((n, x) => n + x.volume, 0))}`,
+      `duration_min: ${stats.reduce((n, x) => n + x.mins, 0)}`);
+  }
+  fm.push('tags:', '  - day', '  - body', '---');
+  const out = [...fm.filter((l) => l !== null), '', `# ${parseYmd(date).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}`, '',
+    [weight != null ? `**Weight** ${fmtN(weight)} kg` : '**Weight** –', energy != null ? `**Energy** ${energy}/10` : '**Energy** –',
+      ws.length ? `**Trained** ${ws.length > 1 ? `${ws.length} sessions` : 'yes'}` : '**Rest day**'].join(' · '), ''];
+  if (b?.notes?.trim()) out.push('## Check-in notes', '', b.notes.trim(), '');
+  if (ws.length) {
+    out.push('## Training', '');
+    ws.forEach((w) => out.push(`![[${w.noteName}]]`, ''));
+  }
+  out.push('%% Written by the Training Log app and rewritten whenever this day changes in the app. Keep your own notes in a separate note. %%', '');
+  return out.join('\n');
+}
+
+/* Version 1.0 wrote check-ins to Body/<date>.md. Move them into day notes once, and bin the old files. */
+function migrateToDayNotes(force = false) {
+  if (S.daysV >= 1 && !force) return;
+  const dates = new Set([...S.body.map((b) => b.date), ...S.workouts.map((w) => ymd(new Date(w.start)))]);
+  for (const b of S.body) { if (b.fileId) { S.trash.push(b.fileId); delete b.fileId; } }
+  if (S.drive.folders?.body) { S.trash.push(S.drive.folders.body); delete S.drive.folders.body; }
+  S.workouts.forEach((w) => { w.dirty = true; });   // adds the day link to each workout note
+  markDay(...dates);
+  S.daysV = 1;
 }
 
 function dashboardMd() {
@@ -1347,8 +1389,8 @@ function dashboardMd() {
     q('TABLE WITHOUT ID file.link AS Workout, date AS Date, energy AS Energy, bodyweight_kg AS "BW kg", duration_min AS Min, working_sets AS Sets, volume_kg AS "Volume kg"\nFROM #workout\nSORT date DESC\nLIMIT 20'),
     '## Weekly totals', '',
     q('TABLE WITHOUT ID Week, length(rows) AS Workouts, sum(rows.working_sets) AS "Working sets", sum(rows.volume_kg) AS "Volume kg", round(sum(rows.energy) / length(rows), 1) AS "Avg energy"\nFROM #workout\nGROUP BY dateformat(date, "kkkk-\'W\'WW") AS Week\nSORT Week DESC\nLIMIT 12'),
-    '## Bodyweight & energy', '',
-    q('TABLE WITHOUT ID file.link AS Day, weight_kg AS "Weight kg", energy AS Energy\nFROM #body\nSORT date DESC\nLIMIT 30'),
+    '## Days: bodyweight, energy & training', '',
+    q('TABLE WITHOUT ID file.link AS Day, weight_kg AS "Weight kg", energy AS Energy, choice(trained, "✓", "rest") AS Trained, working_sets AS Sets, volume_kg AS "Volume kg"\nFROM #day\nSORT date DESC\nLIMIT 30'),
     '## Exercise bests', '',
     q('TABLE WITHOUT ID file.link AS Exercise, muscle AS Muscle, best_set AS "Best set", best_e1rm_kg AS "e1RM kg", sessions AS Sessions, last_done AS "Last done"\nFROM #exercise\nSORT muscle ASC, file.name ASC'),
     '## Low-energy sessions', '',
@@ -1460,7 +1502,7 @@ async function sync({ interactive = false } = {}) {
     const root = S.drive.rootId = await ensureFolder(S.settings.folderName || 'Training', null, S.drive.rootId);
     const folder = async (k, name) => (S.drive.folders[k] = await ensureFolder(name, root, S.drive.folders[k]));
     const fW = await folder('workouts', 'Workouts');
-    const fB = await folder('body', 'Body');
+    const fD = await folder('days', 'Days');
     const fE = await folder('exercises', 'Exercises');
     save();
     for (const id of [...S.trash]) {
@@ -1473,9 +1515,17 @@ async function sync({ interactive = false } = {}) {
       w.fileId = await upsertFile({ id: w.fileId, name: `${w.noteName}.md`, parent: fW, content: workoutMd(w) });
       w.dirty = false; n++; save();
     }
-    for (const b of S.body.filter((x) => x.dirty)) {
-      b.fileId = await upsertFile({ id: b.fileId, name: `${b.date}.md`, parent: fB, content: bodyMd(b), reuse: true });
-      b.dirty = false; save();
+    for (const date of [...S.dirtyDays]) {
+      const b = S.body.find((x) => x.date === date), ws = workoutsOn(date), id = S.drive.dayFiles[date];
+      if (b || ws.length) {
+        ws.forEach((w) => { if (!w.noteName) w.noteName = uniqueNoteName(w); });
+        S.drive.dayFiles[date] = await upsertFile({ id, name: `${dayNoteName(date)}.md`, parent: fD, content: dayMd(date, b, ws), reuse: true });
+      } else if (id) {
+        try { await gfetch(`files/${id}`, { method: 'PATCH', body: JSON.stringify({ trashed: true }) }); } catch (e) { if (e.status !== 404 && e.status !== 403) throw e; }
+        delete S.drive.dayFiles[date];
+      }
+      if (b) b.dirty = false;
+      S.dirtyDays = S.dirtyDays.filter((x) => x !== date); save();
     }
     for (const exId of [...S.dirtyEx]) {
       const ex = exById(exId);
@@ -1529,6 +1579,7 @@ async function restoreFromDrive() {
 /* ============================== start ============================== */
 function init() {
   if (!localStorage.getItem(STORE_KEY)) save();   // keep the starter exercises' ids stable
+  if (!S.daysV) { migrateToDayNotes(); save(); }
   const auth = handleAuthReturn();
   if (auth?.error) {
     const quiet = ['interaction_required', 'login_required', 'consent_required', 'access_denied'];
